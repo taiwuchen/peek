@@ -14,7 +14,8 @@ final class AskSession {
     /// Text the user typed alongside a mode prompt, keyed by user message id, for display.
     private(set) var addedContext: [UUID: String] = [:]
     private(set) var responseNotes: [UUID: String] = [:]
-    private(set) var message: String?
+    private(set) var inputError: String?
+    private(set) var responseError: String?
     private(set) var needsScreenRecordingPermission = false
     private(set) var isStreaming = false
     /// Tool calls per assistant message, in the order the provider made them.
@@ -22,10 +23,12 @@ final class AskSession {
     /// Tool call still running, shown in the status line until answer text resumes.
     private(set) var liveStep: AIActivity?
     private(set) var isCapturing = false
-    private(set) var providerID: ProviderID
-    private(set) var model: String
+    // Follow-ups and retries resend the entire conversation to its original provider.
+    let providerID: ProviderID
+    let model: String
     private(set) var modes: [PromptMode]
-    private(set) var selectedModeID: UUID?
+    private var defaultMode: PromptMode?
+    var selectedMode: PromptMode? { draftMode ?? defaultMode }
     var onPresent: (() -> Void)?
     var onCaptureCancelled: (() -> Void)?
     var onSettingsChange: (() -> Void)?
@@ -53,26 +56,24 @@ final class AskSession {
         providerID = settings.provider
         model = settings.model
         modes = settings.modes
-        selectedModeID = settings.selectedMode?.id
+        defaultMode = settings.selectedMode
     }
 
     func refreshSettings() {
         let settings = settingsStore.load()
         modes = settings.modes
-        selectedModeID = settings.selectedMode?.id
-        guard !isBusy else { return }
-        providerID = settings.provider
-        model = settings.model
+        defaultMode = settings.selectedMode
     }
 
     func selectMode(_ id: UUID?) {
         guard !isBusy else { return }
         var settings = settingsStore.load()
-        guard settings.modes.contains(where: { $0.id == id }) else { return }
-        settings.selectedModeID = id
+        guard let mode = settings.modes.first(where: { $0.id == id }) else { return }
+        settings.selectedModeID = mode.id
         settingsStore.save(settings)
-        refreshSettings()
-        if draftMode != nil { draftMode = modes.first { $0.id == id } }
+        modes = settings.modes
+        defaultMode = mode
+        if draftMode != nil { draftMode = mode }
         onSettingsChange?()
     }
 
@@ -106,13 +107,11 @@ final class AskSession {
                     return
                 case CaptureError.screenRecordingPermissionDenied:
                     needsScreenRecordingPermission = true
-                    message = "Allow Screen Recording access so Peek can capture a screen region."
+                    inputError = "Allow Screen Recording access so Peek can capture a screen region."
                 case CaptureError.failed(let detail):
-                    needsScreenRecordingPermission = false
-                    message = detail
+                    reportInputError(detail)
                 default:
-                    needsScreenRecordingPermission = false
-                    message = error.localizedDescription
+                    reportInputError(error.localizedDescription)
                 }
                 onPresent?()
             }
@@ -137,19 +136,19 @@ final class AskSession {
     private func addToDraft(_ captures: [Capture], mode: PromptMode) {
         draftMode = draftMode ?? mode
         draft += captures
-        message = nil
+        inputError = nil
         needsScreenRecordingPermission = false
         onPresent?()
     }
 
     func reportInputError(_ text: String) {
-        message = text
+        inputError = text
         needsScreenRecordingPermission = false
     }
 
     private func activeMode() -> PromptMode? {
         refreshSettings()
-        guard let mode = modes.first(where: { $0.id == selectedModeID }),
+        guard let mode = defaultMode,
               !mode.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !mode.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             reportInputError("Add a mode with a name and prompt in Settings before capturing a screenshot.")
@@ -163,7 +162,7 @@ final class AskSession {
         messages.append(AIMessage(role: .user, text: prompt, captures: captures))
         retryUserID = messages.last?.id
         responseID = nil
-        message = nil
+        inputError = nil
         needsScreenRecordingPermission = false
     }
 
@@ -181,6 +180,8 @@ final class AskSession {
             messages.append(AIMessage(role: .user, text: text))
         }
         question = ""
+        inputError = nil
+        needsScreenRecordingPermission = false
         retryUserID = messages.last?.id
         responseID = nil
         startResponse()
@@ -188,7 +189,6 @@ final class AskSession {
 
     func retry() {
         guard canRetry else { return }
-        refreshSettings()
         startResponse()
     }
 
@@ -197,7 +197,7 @@ final class AskSession {
         let wasStreaming = isStreaming
         invalidateOperation()
         if wasStreaming {
-            message = "Response stopped."
+            responseError = "Response stopped."
             if let responseID { responseNotes[responseID] = "Stopped" }
         }
     }
@@ -227,8 +227,7 @@ final class AskSession {
         guard generation == token, !Task.isCancelled,
               let userIndex = messages.firstIndex(where: { $0.id == retryUserID }) else { return }
         isStreaming = true
-        message = nil
-        needsScreenRecordingPermission = false
+        responseError = nil
         defer {
             if generation == token {
                 isStreaming = false
@@ -237,7 +236,7 @@ final class AskSession {
             }
         }
         guard let provider = providers.first(where: { $0.id == providerID }), !model.isEmpty else {
-            message = "Choose and configure a provider in Settings."
+            responseError = "Choose and configure a provider in Settings."
             return
         }
         let request = AIRequest(messages: Array(messages[...userIndex]), model: model)
@@ -247,6 +246,7 @@ final class AskSession {
         responseNotes[assistantID] = nil
         steps[assistantID] = nil
         do {
+            var leadingWhitespace = ""
             for try await event in provider.stream(request) {
                 guard generation == token, !Task.isCancelled else { return }
                 switch event {
@@ -258,22 +258,29 @@ final class AskSession {
                         if liveStep != nil, !messages[index].text.isEmpty { delta = "\n\n" + delta }
                         liveStep = nil
                         messages[index].text += delta
-                    } else if !delta.isEmpty {
+                    } else if delta.allSatisfy(\.isWhitespace) {
+                        leadingWhitespace += delta
+                    } else {
                         liveStep = nil
-                        messages.append(AIMessage(id: assistantID, role: .assistant, text: delta))
+                        messages.append(AIMessage(id: assistantID, role: .assistant, text: leadingWhitespace + delta))
                     }
                 }
             }
             guard generation == token, !Task.isCancelled else { return }
+            guard messages.last?.id == assistantID else {
+                steps[assistantID] = nil
+                responseError = "The provider returned no answer. Please try again."
+                return
+            }
             retryUserID = nil
             responseID = nil
         } catch {
             guard generation == token, !Task.isCancelled else { return }
             if error is CancellationError || (error as? ProviderError) == .cancelled {
-                message = "Response stopped."
+                responseError = "Response stopped."
                 responseNotes[assistantID] = "Stopped"
             } else {
-                message = providerErrorMessage(error)
+                responseError = providerErrorMessage(error)
                 responseNotes[assistantID] = "Incomplete response"
             }
         }

@@ -10,7 +10,8 @@ final class SettingsModel {
     @ObservationIgnored var onChange: (() -> Void)?
     private(set) var availability: [ProviderID: ProviderAvailability] = [:]
     private(set) var models: [AIModel] = []
-    private(set) var isLoadingModels = false
+    private(set) var loadingProvider: ProviderID?
+    var isLoadingModels: Bool { loadingProvider != nil }
     var errorMessage: String?
     @ObservationIgnored private let store: any SettingsStore
     @ObservationIgnored private let credentials: any CredentialStore
@@ -77,25 +78,37 @@ final class SettingsModel {
         }
     }
 
-    func loadModels() async {
+    func loadModels(for selection: ProviderID? = nil) async {
+        // A background refresh must not supersede an explicit provider switch.
+        guard !Task.isCancelled, selection != nil || !isLoadingModels else { return }
+        let id = selection ?? settings.provider
+        guard let provider = providers.first(where: { $0.id == id }) else { return }
         let token = UUID()
         modelGeneration = token
-        models = []
         errorMessage = nil
-        isLoadingModels = true
-        defer { if modelGeneration == token { isLoadingModels = false } }
-        guard let provider = providers.first(where: { $0.id == settings.provider }) else { return }
+        loadingProvider = id
+        defer { if modelGeneration == token { loadingProvider = nil } }
         do {
-            let result = try await provider.models()
+            let result = try await provider.models().filter { !$0.id.isEmpty }
             guard modelGeneration == token, !Task.isCancelled else { return }
-            models = result
-            if !result.contains(where: { $0.id == settings.model }) {
-                settings.model = result.first?.id ?? ""
+            guard let first = result.first else {
+                errorMessage = "No models available for \(provider.displayName)."
+                return
             }
+            models = result
+            var updated = settings
+            updated.provider = id
+            if !result.contains(where: { $0.id == updated.model }) { updated.model = first.id }
+            if updated != settings { settings = updated }
         } catch {
             guard modelGeneration == token, !Task.isCancelled else { return }
             errorMessage = providerErrorMessage(error)
         }
+    }
+
+    func selectModel(_ id: String) {
+        guard !isLoadingModels, models.contains(where: { $0.id == id }) else { return }
+        settings.model = id
     }
 
     func saveKey(_ value: String, for id: ProviderID) {

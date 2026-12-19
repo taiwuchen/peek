@@ -55,7 +55,7 @@ struct ConversationView: View {
             Divider()
             Button("Settings…", systemImage: "gearshape", action: openSettings)
         } label: {
-            Text(session.modes.first(where: { $0.id == session.selectedModeID })?.name ?? "Choose mode")
+            Text(session.selectedMode?.name ?? "Choose mode")
                 .lineLimit(1)
         }
         .menuStyle(.borderlessButton)
@@ -124,8 +124,13 @@ struct ConversationView: View {
     /// The input keeps its place in both, so it keeps focus as the panel grows.
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let message = session.message {
+            if let message = session.inputError {
                 Text(message).font(.callout).textSelection(.enabled)
+            }
+            if let message = session.responseError {
+                Text(message).font(.callout).textSelection(.enabled)
+            }
+            if session.inputError != nil || session.canRetry {
                 HStack {
                     if session.needsScreenRecordingPermission {
                         Button("Request access") { Permissions.requestScreenRecording() }

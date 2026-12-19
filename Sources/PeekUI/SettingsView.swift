@@ -133,7 +133,7 @@ struct ProvidersSettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                SettingsHeader(title: "Providers", subtitle: "Subscriptions use your signed-in CLI. API keys stay in Keychain.") {
+                SettingsHeader(title: "Providers", subtitle: "Open conversations keep their original provider and model.") {
                     Button("Refresh") { Task { await model.refreshAvailability(); await model.loadModels() } }
                         .buttonBorderShape(.capsule)
                 }
@@ -161,30 +161,36 @@ struct ProvidersSettingsView: View {
         }
         .animation(.easeOut(duration: 0.18), value: openID)
         .task { await model.refreshAvailability() }
-        .task(id: model.settings.provider) { await model.loadModels() }
+        .task { await model.loadModels() }
     }
 
     private var defaultRow: some View {
-        HStack(spacing: 6) {
-            Text("New captures use")
-            Picker("Provider", selection: $model.settings.provider) {
+        let selection = Binding(get: { model.loadingProvider ?? model.settings.provider }, set: { id in
+            Task { await model.loadModels(for: id) }
+        })
+        let switching = selection.wrappedValue != model.settings.provider
+        return HStack(spacing: 6) {
+            Text(switching ? "Switching to" : "New captures use")
+            Picker("Provider", selection: selection) {
                 ForEach(model.providers, id: \.id) { provider in
                     Text(provider.displayName).tag(provider.id)
                 }
             }
             .labelsHidden()
             .fixedSize()
-            Text("with")
-            Picker("Model", selection: $model.settings.model) {
-                if !model.models.contains(where: { $0.id == model.settings.model }) {
-                    Text(model.settings.model.isEmpty ? "No models available" : model.settings.model)
-                        .tag(model.settings.model)
+            if !switching {
+                Text("with")
+                Picker("Model", selection: Binding(get: { model.settings.model }, set: { model.selectModel($0) })) {
+                    if !model.models.contains(where: { $0.id == model.settings.model }) {
+                        Text(model.settings.model.isEmpty ? "No models available" : model.settings.model)
+                            .tag(model.settings.model)
+                    }
+                    ForEach(model.models) { Text($0.displayName).tag($0.id) }
                 }
-                ForEach(model.models) { Text($0.displayName).tag($0.id) }
+                .labelsHidden()
+                .fixedSize()
+                .disabled(model.isLoadingModels || model.models.isEmpty)
             }
-            .labelsHidden()
-            .fixedSize()
-            .disabled(model.isLoadingModels || model.models.isEmpty)
             if model.isLoadingModels { ProgressView().controlSize(.small) }
             Spacer(minLength: 0)
         }
@@ -280,7 +286,11 @@ private struct ProviderDetail: View {
                 .toggleStyle(.switch)
             }
             if model.settings.provider != provider.id {
-                Button("Use for New Captures") { model.settings.provider = provider.id }
+                if model.loadingProvider == provider.id {
+                    ProgressView("Loading models…").controlSize(.small)
+                } else {
+                    Button("Use for New Captures") { Task { await model.loadModels(for: provider.id) } }
+                }
             }
             Spacer()
         }

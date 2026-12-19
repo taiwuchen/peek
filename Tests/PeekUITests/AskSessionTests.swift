@@ -5,7 +5,7 @@ import Synchronization
 import Testing
 @testable import PeekUI
 
-private struct Region: ScreenRegionCapturer {
+struct Region: ScreenRegionCapturer {
     var capture = Capture(content: .image(Data([1, 2, 3])), anchor: nil, sourceBundleID: "test.app")
     func captureRegion() async throws -> Capture { capture }
 }
@@ -26,6 +26,7 @@ struct TestProvider: AIProvider {
     var id: ProviderID = .anthropicAPI
     var displayName: String = "Test"
     var supportsImages: Bool = true
+    var listModels: @Sendable () async throws -> [AIModel] = { [AIModel(id: "test-model", displayName: "Test model")] }
     var respond: @Sendable (AIRequest) -> AsyncThrowingStream<AIStreamEvent, Error> = { request in
         AsyncThrowingStream { continuation in
             continuation.yield(.text("Answer: " + (request.messages.last?.text ?? "")))
@@ -33,20 +34,20 @@ struct TestProvider: AIProvider {
         }
     }
     func availability() async -> ProviderAvailability { .ready }
-    func models() async throws -> [AIModel] { [AIModel(id: "test-model", displayName: "Test model")] }
+    func models() async throws -> [AIModel] { try await listModels() }
     func stream(_ request: AIRequest) -> AsyncThrowingStream<AIStreamEvent, Error> { respond(request) }
 }
 
 @MainActor
-private func waitUntil(_ condition: () async -> Bool) async throws {
+func waitUntil(_ condition: () async -> Bool) async throws {
     let deadline = ContinuousClock.now + .seconds(3)
     while !(await condition()) && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
     #expect(await condition())
 }
 
 @MainActor
-private func makeSession(provider: TestProvider = TestProvider(), region: any ScreenRegionCapturer = Region(),
-                         settings: AppSettings = AppSettings()) -> AskSession {
+func makeSession(provider: TestProvider = TestProvider(), region: any ScreenRegionCapturer = Region(),
+                 settings: AppSettings = AppSettings()) -> AskSession {
     let defaults = UserDefaults(suiteName: "PeekUITests.\(UUID())")!
     let store = UserDefaultsSettingsStore(defaults: defaults)
     store.save(settings)
@@ -74,6 +75,49 @@ private func makeSession(provider: TestProvider = TestProvider(), region: any Sc
     #expect(sent[1].messages.last?.text == "What does the last word mean?")
     #expect(session.messages.count == 4)
     #expect(session.question.isEmpty)
+}
+
+@Test @MainActor func providerAndModelStayWithTheConversationAcrossRetriesAndFollowUps() async throws {
+    let store = UserDefaultsSettingsStore(defaults: UserDefaults(suiteName: "PeekUITests.\(UUID())")!)
+    store.save(AppSettings(provider: .anthropicAPI, model: "original"))
+    let requests = Mutex<[AIRequest]>([])
+    let original = TestProvider(id: .anthropicAPI, respond: { request in
+        let attempt = requests.withLock { $0.append(request); return $0.count }
+        return AsyncThrowingStream {
+            if attempt == 1 {
+                $0.finish(throwing: ProviderError.http(status: 500, body: "failure"))
+            } else {
+                $0.yield(.text("Answer"))
+                $0.finish()
+            }
+        }
+    })
+    let newRequests = Mutex<[AIRequest]>([])
+    let replacement = TestProvider(id: .openAIAPI, respond: { request in
+        newRequests.withLock { $0.append(request) }
+        return AsyncThrowingStream { $0.yield(.text("Answer")); $0.finish() }
+    })
+    let providers = [original, replacement]
+    let session = AskSession(regionCapturer: Region(), providers: providers, settingsStore: store)
+    session.beginCapture()
+    try await waitUntil { !session.isBusy }
+    #expect(session.canRetry)
+    store.save(AppSettings(provider: .openAIAPI, model: "replacement"))
+    session.refreshSettings()
+    session.retry()
+    try await waitUntil { !session.isBusy }
+    session.question = "Follow up"
+    session.send()
+    try await waitUntil { !session.isBusy }
+    let sent = requests.withLock { $0 }
+    #expect(sent.map(\.model) == ["original", "original", "original"])
+    #expect(sent.last?.messages.first?.captures == [Region().capture])
+    #expect(newRequests.withLock { $0.isEmpty })
+
+    let next = AskSession(regionCapturer: Region(), providers: providers, settingsStore: store)
+    next.beginCapture()
+    try await waitUntil { !next.isBusy }
+    #expect(newRequests.withLock { $0.map(\.model) } == ["replacement"])
 }
 
 @Test @MainActor func additionalScreenshotRetainsEarlierScreenshotAndAnswers() async throws {
@@ -193,7 +237,7 @@ private func makeSession(provider: TestProvider = TestProvider(), region: any Sc
     await region.finish(.failure(CaptureError.cancelled))
     try await waitUntil { !session.isBusy }
     #expect(session.messages == history)
-    #expect(session.message == nil)
+    #expect(session.inputError == nil)
     session.beginCapture()
     try await waitUntil { await region.isWaiting }
     await region.finish(.failure(CaptureError.screenRecordingPermissionDenied))
@@ -201,7 +245,7 @@ private func makeSession(provider: TestProvider = TestProvider(), region: any Sc
     #expect(session.messages == history)
     #expect(session.question == "Draft follow up")
     #expect(session.needsScreenRecordingPermission)
-    #expect(session.message?.contains("Screen Recording") == true)
+    #expect(session.inputError?.contains("Screen Recording") == true)
 }
 
 @Test @MainActor func cancelledInitialCaptureDoesNotPresentPanel() async throws {
@@ -215,7 +259,7 @@ private func makeSession(provider: TestProvider = TestProvider(), region: any Sc
     try await waitUntil { !session.isBusy }
     #expect(!presented)
     #expect(session.messages.isEmpty)
-    #expect(session.message == nil)
+    #expect(session.inputError == nil)
 }
 
 @Test @MainActor func cancelStopsStreamKeepsPartialAnswerAndIgnoresLateDeltas() async throws {
@@ -277,7 +321,7 @@ private func makeSession(provider: TestProvider = TestProvider(), region: any Sc
     session.beginCapture()
     #expect(!session.isBusy)
     #expect(session.messages.isEmpty)
-    #expect(session.message?.contains("Add a mode") == true)
+    #expect(session.inputError?.contains("Add a mode") == true)
 }
 
 @Test @MainActor func panelPersistsOnEscapeAndDeactivationAndPreservesPosition() async throws {
@@ -390,7 +434,7 @@ private func makeSession(provider: TestProvider = TestProvider(), region: any Sc
     session.addAttachments([.image(Data([2]))])
     #expect(session.messages == history)
     #expect(session.draft.map(\.content) == [.image(Data([2]))])
-    #expect(session.message == nil)
+    #expect(session.inputError == nil)
     #expect(session.isStreaming)
     #expect(!session.canSend)
     session.stop()
@@ -399,7 +443,7 @@ private func makeSession(provider: TestProvider = TestProvider(), region: any Sc
     #expect(invalid.messages.isEmpty)
     #expect(invalid.draft.isEmpty)
     #expect(!invalid.isBusy)
-    #expect(invalid.message?.contains("name and prompt") == true)
+    #expect(invalid.inputError?.contains("name and prompt") == true)
 }
 
 @Test @MainActor func pastedImagesWithoutCaptureSendAsOneMessageWithModePrompt() async throws {
@@ -432,7 +476,7 @@ private func makeSession(provider: TestProvider = TestProvider(), region: any Sc
         session.beginCapture()
         #expect(!session.isBusy)
         #expect(session.messages.isEmpty)
-        #expect(session.message?.contains("name and prompt") == true)
+        #expect(session.inputError?.contains("name and prompt") == true)
     }
 }
 
@@ -509,7 +553,7 @@ private func makeSession(provider: TestProvider = TestProvider(), region: any Sc
     try await waitUntil { session.isStreaming }
     session.addAttachments([.image(Data([5]))])
     #expect(session.draft.count == 1)
-    #expect(session.message == nil)
+    #expect(session.inputError == nil)
     #expect(!session.canSend)
     continuation.yield(.text("First"))
     continuation.finish()
@@ -539,6 +583,8 @@ private func makeSession(provider: TestProvider = TestProvider(), region: any Sc
     var settings = store.load()
     settings.selectedModeID = translate.id
     store.save(settings)
+    session.refreshSettings()
+    #expect(session.selectedMode == review)
     session.addAttachments([.image(Data([6]))])
     #expect(session.draft.count == 2)
     #expect(requests.withLock { $0.isEmpty })
@@ -547,4 +593,32 @@ private func makeSession(provider: TestProvider = TestProvider(), region: any Sc
     let sent = try #require(requests.withLock { $0.first })
     #expect(sent.messages.last?.text == "Review this")
     #expect(sent.messages.last?.captures.count == 2)
+    #expect(session.selectedMode == translate)
+}
+
+@Test @MainActor func draftDisplaysOriginalModeThroughEditsAndDeletionUntilExplicitlyChanged() async throws {
+    let review = PromptMode(name: "Review", prompt: "Review this")
+    let translate = PromptMode(name: "Translate", prompt: "Translate this")
+    let store = UserDefaultsSettingsStore(defaults: UserDefaults(suiteName: "PeekUITests.\(UUID())")!)
+    var settings = AppSettings(modes: [review, translate], selectedModeID: review.id)
+    store.save(settings)
+    let session = AskSession(regionCapturer: Region(), providers: [TestProvider()], settingsStore: store)
+    session.addAttachments([.image(Data([1]))])
+    settings.modes[0].name = "Summarize"
+    settings.modes[0].prompt = "Summarize this"
+    store.save(settings)
+    session.refreshSettings()
+    #expect(session.selectedMode == review)
+
+    settings.modes = [translate]
+    settings.selectedModeID = translate.id
+    store.save(settings)
+    session.refreshSettings()
+    #expect(session.selectedMode == review)
+    #expect(session.modes == [translate])
+    session.selectMode(translate.id)
+    #expect(session.selectedMode == translate)
+    session.send()
+    try await waitUntil { !session.isBusy }
+    #expect(session.messages.first?.text == translate.prompt)
 }

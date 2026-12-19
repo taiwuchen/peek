@@ -9,14 +9,18 @@ import Testing
     defer { defaults.removePersistentDomain(forName: suite) }
     let store = UserDefaultsSettingsStore(defaults: defaults)
     let credentials = InMemoryCredentialStore()
-    let model = SettingsModel(providers: [TestProvider()], store: store, credentials: credentials)
+    let provider = TestProvider(id: .openAIAPI, listModels: {
+        [AIModel(id: "first", displayName: "First"), AIModel(id: "chosen-model", displayName: "Chosen")]
+    })
+    let model = SettingsModel(providers: [provider], store: store, credentials: credentials)
     #expect(model.addMode(name: "Summarize", prompt: "Summarize this\nUse short sentences."))
     model.settings.claudePath = "/custom/claude"
     model.settings.codexPath = "/custom/codex"
-    model.settings.provider = .openAIAPI
-    model.settings.model = "chosen-model"
-    let restored = SettingsModel(providers: [TestProvider()], store: store, credentials: credentials)
+    await model.loadModels(for: .openAIAPI)
+    model.selectModel("chosen-model")
+    let restored = SettingsModel(providers: [provider], store: store, credentials: credentials)
     #expect(restored.settings == model.settings)
+    #expect(restored.settings.model == "chosen-model")
     #expect(restored.settings.selectedMode?.name == "Summarize")
     #expect(restored.settings.selectedMode?.prompt == "Summarize this\nUse short sentences.")
     model.saveKey("unit-test-key", for: .openAIAPI)
@@ -116,6 +120,79 @@ import Testing
     #expect(model.availability[.anthropicAPI] == .ready)
     #expect(model.models.map(\.id) == ["test-model"])
     #expect(store.load().model == "test-model")
+    #expect(!model.isLoadingModels)
+}
+
+@Test @MainActor func providerSwitchSavesOnlyTheResolvedPair() async throws {
+    let suite = "PeekUISettings.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let store = UserDefaultsSettingsStore(defaults: defaults)
+    let provider = TestProvider(id: .openAIAPI)
+    let model = SettingsModel(providers: [provider], store: store, credentials: InMemoryCredentialStore())
+    var saved: [AppSettings] = []
+    model.onChange = { saved.append(store.load()) }
+    let oldModel = store.load().model
+    var expected = store.load()
+    expected.provider = provider.id
+    expected.model = "test-model"
+    await model.loadModels(for: provider.id)
+    model.selectModel(oldModel)
+    #expect(saved == [expected])
+    #expect(model.settings == expected)
+}
+
+@Test @MainActor func failedOrEmptyModelLookupKeepsCurrentProviderAndModels() async throws {
+    let suite = "PeekUISettings.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let store = UserDefaultsSettingsStore(defaults: defaults)
+    let empty = TestProvider(id: .openAIAPI, listModels: { [] })
+    let missing = TestProvider(id: .codexCLI, listModels: { throw ProviderError.notAvailable(.cliNotInstalled) })
+    let model = SettingsModel(providers: [TestProvider(), empty, missing], store: store, credentials: InMemoryCredentialStore())
+    await model.loadModels()
+    let initial = store.load()
+    let models = model.models
+    for provider in [empty, missing] {
+        await model.loadModels(for: provider.id)
+        #expect(model.errorMessage != nil)
+        #expect(model.settings == initial)
+        #expect(store.load() == initial)
+        #expect(model.models == models)
+        #expect(!model.isLoadingModels)
+    }
+}
+
+@Test(arguments: [true, false])
+@MainActor func cancelledOrSupersededProviderSwitchCannotOverwriteSettings(cancel: Bool) async throws {
+    let suite = "PeekUISettings.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let store = UserDefaultsSettingsStore(defaults: defaults)
+    let (results, reply) = AsyncStream<[AIModel]>.makeStream()
+    let slow = TestProvider(id: .openAIAPI, listModels: {
+        for await result in results { return result }
+        return []
+    })
+    let fast = TestProvider(id: .geminiAPI)
+    let model = SettingsModel(providers: [TestProvider(), slow, fast], store: store, credentials: InMemoryCredentialStore())
+    let initial = store.load()
+    let pending = Task { await model.loadModels(for: slow.id) }
+    try await waitUntil { model.loadingProvider == slow.id }
+    await model.loadModels()
+    #expect(model.loadingProvider == slow.id)
+    #expect(store.load() == initial)
+    if cancel {
+        pending.cancel()
+    } else {
+        await model.loadModels(for: fast.id)
+    }
+    reply.yield([AIModel(id: "stale", displayName: "Stale")])
+    await pending.value
+    #expect(store.load().provider == (cancel ? initial.provider : fast.id))
+    #expect(store.load().model == (cancel ? initial.model : "test-model"))
+    #expect(model.settings == store.load())
+    #expect(model.errorMessage == nil)
     #expect(!model.isLoadingModels)
 }
 
