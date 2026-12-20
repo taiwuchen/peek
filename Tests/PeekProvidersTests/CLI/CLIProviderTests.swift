@@ -127,6 +127,29 @@ struct CLIProviderTests {
         }
     }
 
+    @Test(arguments: [ProviderID.claudeCLI, .codexCLI]) func imageOnlyRequestKeepsScreenshotAndEmptyText(id: ProviderID) async throws {
+        let fake = try FakeCLI(script: """
+        record="$(dirname "$0")"
+        cat > "$record/prompt"
+        cat turn-1-capture-1.png > "$record/image"
+        """)
+        defer { fake.remove() }
+        let settings = CLISettings()
+        settings.save(AppSettings(claudePath: fake.executable, codexPath: fake.executable))
+        let provider = try #require(cliProviders(settings: settings).first { $0.id == id })
+        let png = Data([1, 2, 3])
+        let capture = Capture(content: .image(png), anchor: nil, sourceBundleID: nil)
+        let request = AIRequest(messages: [AIMessage(role: .user, text: "", captures: [capture])], model: "test")
+        for try await _ in provider.stream(request) {}
+        let prompt = try record("prompt", from: fake)
+        let json = try #require(prompt.components(separatedBy: "Conversation JSON:\n").last)
+        let messages = try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]])
+        #expect(messages.first?["text"] as? String == "")
+        let screenshots = try #require(messages.first?["screenshots"] as? [[String: Any]])
+        #expect((screenshots.first?["path"] as? String)?.hasSuffix("turn-1-capture-1.png") == true)
+        #expect(try Data(contentsOf: fake.directory.appendingPathComponent("image")) == png)
+    }
+
     @Test func claudeOmitsSafeModeWhenToggleIsOff() async throws {
         let fake = try FakeCLI(script: """
         printf '%s\\n' "$@" > "$(dirname "$0")/args"

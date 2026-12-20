@@ -7,6 +7,9 @@ public struct PromptMode: Sendable, Equatable, Codable, Identifiable {
     /// Holds screenshots in the composer until the user adds context and sends.
     public var waitsForContext: Bool
 
+    public var isUsable: Bool { !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    public var hasPrompt: Bool { !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
     public init(id: UUID = UUID(), name: String, prompt: String, waitsForContext: Bool = false) {
         self.id = id
         self.name = name

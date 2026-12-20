@@ -65,10 +65,12 @@ struct ModesSettingsView: View {
                                 Text("Waits for context").font(.callout).foregroundStyle(.secondary)
                             }
                         }
-                        Text(mode.prompt)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        if mode.hasPrompt {
+                            Text(mode.prompt)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right").font(.callout).foregroundStyle(.tertiary)
@@ -144,13 +146,11 @@ private struct ModeEditor: View {
     }
 
     private var draft: PromptMode { PromptMode(id: id, name: name, prompt: prompt, waitsForContext: waitsForContext) }
-    private var promptIsEmpty: Bool { prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    private var isValid: Bool { !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !promptIsEmpty }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Text(mode == nil ? "New Mode" : (name.isEmpty ? "Untitled mode" : name))
+                Text(mode == nil ? "New Mode" : (draft.isUsable ? name : "Untitled mode"))
                     .font(.system(size: 16, weight: .semibold))
                     .lineLimit(1)
                 Spacer()
@@ -158,7 +158,7 @@ private struct ModeEditor: View {
                     Button("Cancel", action: close).keyboardShortcut(.cancelAction)
                     Button("Add") { if save(draft) { close() } }
                         .keyboardShortcut(.defaultAction)
-                        .disabled(!isValid)
+                        .disabled(!draft.isUsable)
                 } else {
                     Button("Done", action: close)
                         .buttonStyle(.borderedProminent)
@@ -170,7 +170,7 @@ private struct ModeEditor: View {
                 TextField("Name", text: $name).labelsHidden().textFieldStyle(.roundedBorder)
             }
             VStack(alignment: .leading, spacing: 6) {
-                Text("Prompt").font(.callout.weight(.medium))
+                Text("Prompt (optional)").font(.callout.weight(.medium))
                 TextEditor(text: $prompt)
                     .font(.body)
                     .scrollContentBackground(.hidden)
@@ -178,10 +178,7 @@ private struct ModeEditor: View {
                     .frame(height: 140)
                     .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor)))
-                    .accessibilityLabel("Prompt")
-                if promptIsEmpty {
-                    Text("Add a prompt to use this mode.").font(.callout).foregroundStyle(.orange)
-                }
+                    .accessibilityLabel("Prompt (optional)")
             }
             Toggle(isOn: $waitsForContext) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -196,7 +193,7 @@ private struct ModeEditor: View {
                     .buttonStyle(.borderless)
                     .foregroundStyle(canDelete ? Color.red : Color.secondary)
                     .disabled(!canDelete)
-                    .help(canDelete ? "" : "Keep at least one mode with a name and a prompt.")
+                    .help(canDelete ? "" : "Keep at least one named mode.")
             }
         }
         .padding(22)

@@ -52,6 +52,9 @@ import Testing
     #expect(model.settings.selectedMode == edited)
     #expect(store.load().selectedMode == edited)
 
+    #expect(model.updateMode(PromptMode(id: added.id, name: edited.name, prompt: " \n")))
+    #expect(store.load().selectedMode?.prompt == "")
+
     #expect(model.deleteMode(id: added.id))
     #expect(model.settings.selectedMode == original)
     #expect(model.settings.modes == [original])
@@ -71,9 +74,7 @@ import Testing
     let selected = try #require(original.selectedMode)
 
     #expect(!model.addMode(name: " \n", prompt: "Explain"))
-    #expect(!model.addMode(name: "Explain", prompt: " \n"))
     #expect(!model.updateMode(PromptMode(id: selected.id, name: "", prompt: "Explain")))
-    #expect(!model.updateMode(PromptMode(id: selected.id, name: "Explain", prompt: " \n")))
     #expect(!model.updateMode(PromptMode(name: "Unknown", prompt: "Explain")))
     #expect(!model.deleteMode(id: UUID()))
     #expect(model.settings == original)
@@ -86,8 +87,9 @@ import Testing
     let store = UserDefaultsSettingsStore(defaults: defaults)
     let model = SettingsModel(providers: [], store: store, credentials: InMemoryCredentialStore())
     let original = try #require(model.settings.selectedMode)
-    #expect(model.addMode(name: "Summarize", prompt: "Summarize this"))
+    #expect(model.addMode(name: "Screenshot", prompt: " \n"))
     let selected = model.settings.selectedMode
+    #expect(store.load().selectedMode?.prompt == "")
     #expect(model.deleteMode(id: original.id))
     #expect(model.settings.selectedMode == selected)
     #expect(store.load() == model.settings)
@@ -99,12 +101,13 @@ import Testing
     defer { defaults.removePersistentDomain(forName: suite) }
     let store = UserDefaultsSettingsStore(defaults: defaults)
     let active = PromptMode(name: "Explain", prompt: "Explain this")
-    let invalid = PromptMode(name: "Blank", prompt: " \n")
-    let replacement = PromptMode(name: "Summarize", prompt: "Summarize this")
+    let invalid = PromptMode(name: " \n", prompt: "Explain this")
+    let replacement = PromptMode(name: "Screenshot", prompt: "")
     store.save(AppSettings(modes: [active, invalid, replacement], selectedModeID: active.id))
     let model = SettingsModel(providers: [], store: store, credentials: InMemoryCredentialStore())
     #expect(model.deleteMode(id: active.id))
     #expect(model.settings.selectedMode == replacement)
+    #expect(!model.canDeleteMode(id: replacement.id))
     #expect(!model.deleteMode(id: replacement.id))
     #expect(store.load() == model.settings)
 }

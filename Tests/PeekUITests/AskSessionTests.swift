@@ -321,7 +321,7 @@ func makeSession(provider: TestProvider = TestProvider(), region: any ScreenRegi
     session.beginCapture()
     #expect(!session.isBusy)
     #expect(session.messages.isEmpty)
-    #expect(session.inputError?.contains("Add a mode") == true)
+    #expect(session.inputError?.contains("Add a named mode in Settings") == true)
 }
 
 @Test @MainActor func panelPersistsOnEscapeAndDeactivationAndPreservesPosition() async throws {
@@ -443,7 +443,7 @@ func makeSession(provider: TestProvider = TestProvider(), region: any ScreenRegi
     #expect(invalid.messages.isEmpty)
     #expect(invalid.draft.isEmpty)
     #expect(!invalid.isBusy)
-    #expect(invalid.inputError?.contains("name and prompt") == true)
+    #expect(invalid.inputError?.contains("named mode") == true)
 }
 
 @Test @MainActor func pastedImagesWithoutCaptureSendAsOneMessageWithModePrompt() async throws {
@@ -470,14 +470,45 @@ func makeSession(provider: TestProvider = TestProvider(), region: any ScreenRegi
     #expect(session.draft.isEmpty)
 }
 
-@Test @MainActor func blankModeCannotCapture() {
-    for mode in [PromptMode(name: " ", prompt: "Explain"), PromptMode(name: "Explain", prompt: " ")] {
-        let session = makeSession(settings: AppSettings(modes: [mode], selectedModeID: mode.id))
-        session.beginCapture()
-        #expect(!session.isBusy)
-        #expect(session.messages.isEmpty)
-        #expect(session.inputError?.contains("name and prompt") == true)
-    }
+@Test @MainActor func blankModeNameCannotCapture() {
+    let mode = PromptMode(name: " \n", prompt: "Explain")
+    let session = makeSession(settings: AppSettings(modes: [mode], selectedModeID: mode.id))
+    session.beginCapture()
+    #expect(!session.isBusy)
+    #expect(session.messages.isEmpty)
+    #expect(session.inputError?.contains("named mode") == true)
+}
+
+@Test(arguments: ["", " \n\t"]) @MainActor
+func blankPromptAutomaticallySendsOnlyTheScreenshot(prompt: String) async throws {
+    let mode = PromptMode(name: "Screenshot", prompt: prompt)
+    let session = makeSession(settings: AppSettings(modes: [mode], selectedModeID: mode.id))
+    session.beginCapture()
+    try await waitUntil { !session.isBusy }
+    #expect(session.inputError == nil)
+    #expect(session.draft.isEmpty)
+    #expect(session.messages.map(\.role) == [.user, .assistant])
+    #expect(session.messages.first?.text == "")
+    #expect(session.messages.first?.captures == [Region().capture])
+}
+
+@Test(arguments: ["", "Focus on the error"]) @MainActor
+func blankPromptWaitsForContextAndSendsOnlyTypedText(context: String) async throws {
+    let mode = PromptMode(name: "Screenshot", prompt: " \n", waitsForContext: true)
+    let session = makeSession(settings: AppSettings(modes: [mode], selectedModeID: mode.id))
+    session.beginCapture()
+    try await waitUntil { !session.isBusy }
+    #expect(session.messages.isEmpty)
+    #expect(session.draft == [Region().capture])
+    #expect(session.canSend)
+    session.question = "  \(context)  "
+    session.send()
+    try await waitUntil { !session.isBusy }
+    let user = try #require(session.messages.first)
+    #expect(user.text == context)
+    #expect(user.captures == [Region().capture])
+    #expect(session.addedContext[user.id] == (context.isEmpty ? nil : context))
+    #expect(session.draft.isEmpty)
 }
 
 @Test @MainActor func zeroDeltaFailureDoesNotSendEmptyAssistantInNextRequest() async throws {

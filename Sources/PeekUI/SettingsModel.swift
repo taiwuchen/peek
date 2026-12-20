@@ -29,7 +29,7 @@ final class SettingsModel {
         let mode = PromptMode(name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                               prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines),
                               waitsForContext: waitsForContext)
-        guard isUsable(mode) else { return false }
+        guard mode.isUsable else { return false }
         var updated = settings
         updated.modes.append(mode)
         updated.selectedModeID = mode.id
@@ -43,14 +43,14 @@ final class SettingsModel {
         let updated = PromptMode(id: mode.id, name: mode.name.trimmingCharacters(in: .whitespacesAndNewlines),
                                  prompt: mode.prompt.trimmingCharacters(in: .whitespacesAndNewlines),
                                  waitsForContext: mode.waitsForContext)
-        guard isUsable(updated) else { return false }
+        guard updated.isUsable else { return false }
         settings.modes[index] = updated
         return true
     }
 
     func canDeleteMode(id: UUID) -> Bool {
         settings.modes.contains { $0.id == id }
-            && settings.modes.contains { $0.id != id && isUsable($0) }
+            && settings.modes.contains { $0.id != id && $0.isUsable }
     }
 
     @discardableResult
@@ -59,15 +59,10 @@ final class SettingsModel {
         var updated = settings
         updated.modes.removeAll { $0.id == id }
         if updated.selectedModeID == id {
-            updated.selectedModeID = updated.modes.first(where: isUsable)?.id
+            updated.selectedModeID = updated.modes.first(where: \.isUsable)?.id
         }
         settings = updated
         return true
-    }
-
-    private func isUsable(_ mode: PromptMode) -> Bool {
-        !mode.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !mode.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     func refreshAvailability() async {

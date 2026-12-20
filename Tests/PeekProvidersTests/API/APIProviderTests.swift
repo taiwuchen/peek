@@ -103,6 +103,30 @@ struct APIProviderTests {
     }
 
     @Test(arguments: hostedIDs)
+    func imageOnlyRequestOmitsTextBlock(id: ProviderID) async throws {
+        let stub = APIStub(body: fixture(id))
+        let session = stub.session()
+        defer { session.invalidateAndCancel(); stub.remove() }
+        let credentials = InMemoryCredentialStore()
+        try credentials.setAPIKey("test-key", for: id)
+        let provider = apiProvider(id, credentials: credentials, session: session)
+        let capture = Capture(content: .image(Data([1, 2, 3])), anchor: nil, sourceBundleID: nil)
+        let request = AIRequest(messages: [AIMessage(role: .user, text: "", captures: [capture])], model: "test")
+        for try await _ in provider.stream(request) {}
+        let object = try requestObject(#require(stub.requests.first))
+        let key = id == .anthropicAPI ? "messages" : id == .openAIAPI ? "input" : "contents"
+        let messages = try #require(object[key] as? [[String: Any]])
+        let blocks = try #require(messages.first?[id == .geminiAPI ? "parts" : "content"] as? [[String: Any]])
+        try #require(blocks.count == 1)
+        #expect(blocks[0]["text"] == nil)
+        if id == .geminiAPI {
+            #expect(blocks[0]["inline_data"] != nil)
+        } else {
+            #expect(blocks[0]["type"] as? String == (id == .openAIAPI ? "input_image" : "image"))
+        }
+    }
+
+    @Test(arguments: hostedIDs)
     func conversationPreservesRolesTextAndScreenshotTurns(id: ProviderID) async throws {
         let stub = APIStub(body: fixture(id))
         let session = stub.session()

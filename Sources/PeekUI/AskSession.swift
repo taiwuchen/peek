@@ -94,7 +94,7 @@ final class AskSession {
                     addToDraft([capture], mode: mode)
                     return
                 }
-                appendAttachments([capture], prompt: mode.prompt)
+                appendAttachments([capture], prompt: mode.messageText())
                 onPresent?()
                 await stream(token: token)
             } catch {
@@ -148,10 +148,8 @@ final class AskSession {
 
     private func activeMode() -> PromptMode? {
         refreshSettings()
-        guard let mode = defaultMode,
-              !mode.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !mode.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            reportInputError("Add a mode with a name and prompt in Settings before capturing a screenshot.")
+        guard let mode = defaultMode, mode.isUsable else {
+            reportInputError("Add a named mode in Settings before capturing a screenshot or attaching files.")
             onPresent?()
             return nil
         }
@@ -171,7 +169,7 @@ final class AskSession {
         let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
         refreshSettings()
         if let mode = draftMode {
-            let message = AIMessage(role: .user, text: text.isEmpty ? mode.prompt : mode.prompt + "\n\n" + text, captures: draft)
+            let message = AIMessage(role: .user, text: mode.messageText(context: text), captures: draft)
             messages.append(message)
             if !text.isEmpty { addedContext[message.id] = text }
             draft = []
@@ -297,6 +295,13 @@ final class AskSession {
             liveStep = step
         }
         steps[assistantID] = list
+    }
+}
+
+private extension PromptMode {
+    func messageText(context: String = "") -> String {
+        guard hasPrompt else { return context }
+        return context.isEmpty ? prompt : prompt + "\n\n" + context
     }
 }
 
