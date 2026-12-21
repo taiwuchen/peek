@@ -3,6 +3,22 @@
 Notable changes to Peek. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and Peek aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.6] - 2026-12-20
+
+### Added
+
+- Mode prompts are optional. Leave the prompt empty to send a screenshot on its own. Turn on **Add context before sending** to hold it in the composer until you're ready.
+
+### Changed
+
+- The composer shows which mode is attached to a draft.
+- Provider changes are saved only after a compatible model is available.
+
+### Fixed
+
+- Existing conversations keep their original provider and model when you change settings.
+- Retry stays available after an empty answer or when you add or remove attachments.
+
 ## [0.3.5] - 2026-11-08
 
 ### Changed
@@ -98,6 +114,7 @@ First public version. The DMG is unsigned and not notarized. Screen Recording do
 - CLI subscription providers are listed before hosted API providers in Settings.
 - Debug builds are signed with an Apple Development certificate so the Screen Recording grant survives rebuilds.
 
+[0.3.6]: https://github.com/taiwuchen/peek/releases/tag/v0.3.6
 [0.3.5]: https://github.com/taiwuchen/peek/releases/tag/v0.3.5
 [0.3.0]: https://github.com/taiwuchen/peek/releases/tag/v0.3.0
 [0.2.0]: https://github.com/taiwuchen/peek/releases/tag/v0.2.0
